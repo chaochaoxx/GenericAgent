@@ -101,11 +101,13 @@ def _media_cost(m):
 def _message_cost(m):
     return len(json.dumps(m, ensure_ascii=False)) + _media_cost(m)
 
-def compress_history_tags(messages, keep_recent=10, max_len=800, force=False, interval=5):
+def compress_history_tags(messages, keep_recent=10, max_len=800, force=False, interval=5, *, state=None):
     """Compress <thinking>/<tool_use>/<tool_result> tags in older messages to save tokens."""
-    compress_history_tags._cd = getattr(compress_history_tags, '_cd', 0) + 1
-    if force: compress_history_tags._cd = 0
-    if compress_history_tags._cd % interval != 0: return messages
+    if not force and interval <= 0: return messages
+    owner, field = (compress_history_tags, '_cd') if state is None else (state, '_cut_msg_cd')
+    n = 0 if force else getattr(owner, field, 0) + 1
+    setattr(owner, field, n)
+    if not force and n % interval: return messages
     _before = sum(_message_cost(m) for m in messages)
     _pats = {tag: re.compile(rf'(<{tag}>)([\s\S]*?)(</{tag}>)') for tag in ('thinking', 'think', 'tool_use', 'tool_result')}
     _hist_pat = re.compile(r'<(history|key_info|earlier_context|global_memory)>[\s\S]*?</\1>')
@@ -172,10 +174,10 @@ def trim_messages_history(history, sess):
     except ImportError: pass
     else: ga_media.trim_media(history, kp)
     def cost(ms): return sum(_message_cost(m) for m in ms)
-    compress_history_tags(history, interval=getattr(sess, 'cut_msg_interval', 7))
+    compress_history_tags(history, interval=getattr(sess, 'cut_msg_interval', 7), state=sess)
     STATS.update(ctx=(c := cost(history)), msgs=len(history)); print(f'[Debug] Current context: {c} chars, {len(history)} messages.')
     if c <= cap: return
-    compress_history_tags(history, keep_recent=4, force=True)
+    compress_history_tags(history, keep_recent=4, force=True, state=sess)
     if cost(history) <= target: return
     pre, post = history[:kp], history[kp:]; costs = [_message_cost(m) for m in post]; c = cost(pre) + sum(costs); i = 0
     while len(post) - i > 9 and c > target:
@@ -787,6 +789,7 @@ class BaseSession:
     def ask(self, prompt):
         def _ask_gen():
             with self.lock:
+                if not self.history: self._cut_msg_cd = 0
                 self.history.append({"role": "user", "content": [{"type": "text", "text": prompt}]})
                 trim_messages_history(self.history, self)
                 messages = self.make_messages(self.history)
@@ -930,6 +933,7 @@ class NativeClaudeSession(BaseSession):
     def ask(self, msg):
         assert type(msg) is dict
         with self.lock:
+            if not self.history: self._cut_msg_cd = 0
             self.history.append(msg)
             trim_messages_history(self.history, self)
             messages = [{"role": m["role"], "content": list(m["content"])} for m in self.history]
@@ -1060,7 +1064,7 @@ class MixinSession:
         'reasoning_effort', 'service_tier', 'thinking_type',
         'thinking_budget_tokens', 'omit_thinking', 'proxies', 'verify',
     })
-    _FACADE_STATE = frozenset({'name', 'history', 'system', 'tools', 'lock'})
+    _FACADE_STATE = frozenset({'name', 'history', 'system', 'tools', 'lock', '_cut_msg_cd'})
 
     def __init__(self, all_sessions, cfg):
         self._retries = cfg.get('max_retries', 3)
@@ -1086,6 +1090,7 @@ class MixinSession:
         self.system = primary.system
         self.tools = getattr(primary, 'tools', None)
         self.lock = threading.Lock()
+        self._cut_msg_cd = 0
     @property
     def primary(self): return self._sessions[0]
     @property

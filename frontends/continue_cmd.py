@@ -437,10 +437,18 @@ def _agent_clients(agent):
     return clients
 
 
+def _reset_all_backend_cadences(agent):
+    for client in _agent_clients(agent):
+        backend = getattr(client, 'backend', None)
+        if backend is not None and hasattr(backend, '_cut_msg_cd'):
+            backend._cut_msg_cd = 0
+
+
 def _replace_backend_history(agent, history):
     backend = getattr(getattr(agent, 'llmclient', None), 'backend', None)
     if backend is not None and hasattr(backend, 'history'):
         backend.history = list(history or [])
+    _reset_all_backend_cadences(agent)
 
 
 def _current_log_path(pid=None):
@@ -486,6 +494,7 @@ def reset_conversation(agent, message='🆕 已开启新对话，当前上下文
             backend.history = []
         if hasattr(client, 'last_tools'):
             client.last_tools = ''
+    _reset_all_backend_cadences(agent)
     if hasattr(agent, 'handler'):
         agent.handler = None
     return message
@@ -517,6 +526,7 @@ def restore(agent, path):
     if not summary: return f'❌ {name} 无法解析（非 native 且无摘要可提取）', False
     agent.abort()
     agent.history.extend(summary)
+    _reset_all_backend_cadences(agent)
     n = sum(1 for l in summary if l.startswith('[USER]: '))
     return f'⚠️ 非 native 格式，已降级恢复 {n} 轮摘要（{name}）\n(请输入新问题继续)', False
 
@@ -1068,6 +1078,7 @@ def _clear_conversation_state(agent):
             backend.history = []
         if hasattr(client, 'last_tools'):
             client.last_tools = ''
+    _reset_all_backend_cadences(agent)
     if hasattr(agent, 'handler'):
         agent.handler = None
 
@@ -1127,6 +1138,7 @@ def _load_history_into(agent, path, restore_wm=False):
         return f'❌ {name} 无法解析（非 native 且无摘要可提取）', False
     if hasattr(agent, 'history'):
         agent.history.extend(summary)
+    _reset_all_backend_cadences(agent)
     n = sum(1 for l in summary if l.startswith('[USER]: '))
     return f'⚠️ 非 native 格式，降级恢复 {n} 轮摘要（{name}）', False
 
