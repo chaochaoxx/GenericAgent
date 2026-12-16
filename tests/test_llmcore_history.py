@@ -296,5 +296,85 @@ class TestCompressHistoryCadence(unittest.TestCase):
         self.assertEqual(shadow_backend._cut_msg_cd, 1)
 
 
+class TestCompressHistorySignaturesAndTruncation(unittest.TestCase):
+    def test_signed_thinking_block_preserved_while_unsigned_truncated(self):
+        long_text = "T" * 3000
+        history = [
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "thinking", "thinking": long_text, "signature": "sig-abc123"},
+                    {"type": "thinking", "thinking": long_text, "signature": ""},
+                    {"type": "thinking", "thinking": long_text},
+                ],
+            },
+            {"role": "user", "content": [{"type": "text", "text": "next"}]},
+        ]
+        llmcore.compress_history_tags(history, keep_recent=1, max_len=800, force=True, state=types.SimpleNamespace())
+        signed_block, empty_sig_block, unsigned_block = history[0]["content"]
+        self.assertEqual(signed_block["thinking"], long_text)
+        self.assertEqual(signed_block["signature"], "sig-abc123")
+        self.assertIn("...[Truncated]...", empty_sig_block["thinking"])
+        self.assertIn("...[Truncated]...", unsigned_block["thinking"])
+        self.assertLess(len(unsigned_block["thinking"]), len(long_text))
+
+    def test_gemini_signed_tool_use_preserved_while_unsigned_truncated(self):
+        long_arg = "A" * 3000
+        history = [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "call_signed",
+                        "name": "code_run",
+                        "input": {"code": long_arg},
+                        "_gemini_signature": "gem-sig-xyz",
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "call_unsigned",
+                        "name": "code_run",
+                        "input": {"code": long_arg},
+                    },
+                ],
+            },
+            {"role": "user", "content": [{"type": "text", "text": "next"}]},
+        ]
+        llmcore.compress_history_tags(history, keep_recent=1, max_len=800, force=True, state=types.SimpleNamespace())
+        signed_tu, unsigned_tu = history[0]["content"]
+        self.assertEqual(signed_tu["input"]["code"], long_arg)
+        self.assertEqual(signed_tu["_gemini_signature"], "gem-sig-xyz")
+        self.assertIn("...[Truncated]...", unsigned_tu["input"]["code"])
+        self.assertLess(len(unsigned_tu["input"]["code"]), len(long_arg))
+
+    def test_truncation_edge_cases_and_monotonicity(self):
+        with self.assertRaises(ValueError):
+            llmcore.compress_history_tags([], keep_recent=0, max_len=-1, force=True, state=types.SimpleNamespace())
+
+        for max_len in (0, 1, 2, 3, 800):
+            for n in (max_len, max_len + 1, max_len + 18, max_len + 20, max_len + 21, max_len + 100):
+                s = "Z" * n
+                history = [
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": s}]},
+                    {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+                ]
+                before_cost = llmcore._message_cost(history[0])
+                llmcore.compress_history_tags(history, keep_recent=1, max_len=max_len, force=True, state=types.SimpleNamespace())
+                out = history[0]["content"][0]["content"]
+                self.assertLessEqual(len(out), len(s), f"max_len={max_len} n={n} expanded len to {len(out)}")
+                self.assertLessEqual(llmcore._message_cost(history[0]), before_cost, f"max_len={max_len} n={n} expanded cost")
+                if max_len == 0 and n > 21:
+                    self.assertEqual(out, "\n...[Truncated]...\n")
+
+        empty_hist = [
+            {"role": "user", "content": [{"type": "text", "text": "<history></history>"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+        ]
+        before = llmcore._message_cost(empty_hist[0])
+        llmcore.compress_history_tags(empty_hist, keep_recent=1, max_len=800, force=True, state=types.SimpleNamespace())
+        self.assertLessEqual(llmcore._message_cost(empty_hist[0]), before)
+
+
 if __name__ == "__main__":
     unittest.main()

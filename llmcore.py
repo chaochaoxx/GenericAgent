@@ -103,6 +103,7 @@ def _message_cost(m):
 
 def compress_history_tags(messages, keep_recent=10, max_len=800, force=False, interval=5, *, state=None):
     """Compress <thinking>/<tool_use>/<tool_result> tags in older messages to save tokens."""
+    if max_len < 0: raise ValueError(f"max_len must be >= 0, got {max_len}")
     if not force and interval <= 0: return messages
     owner, field = (compress_history_tags, '_cd') if state is None else (state, '_cut_msg_cd')
     n = 0 if force else getattr(owner, field, 0) + 1
@@ -110,10 +111,14 @@ def compress_history_tags(messages, keep_recent=10, max_len=800, force=False, in
     if not force and n % interval: return messages
     _before = sum(_message_cost(m) for m in messages)
     _pats = {tag: re.compile(rf'(<{tag}>)([\s\S]*?)(</{tag}>)') for tag in ('thinking', 'think', 'tool_use', 'tool_result')}
-    _hist_pat = re.compile(r'<(history|key_info|earlier_context|global_memory)>[\s\S]*?</\1>')
-    def _trunc_str(s): return s[:max_len//2] + '\n...[Truncated]...\n' + s[-max_len//2:] if isinstance(s, str) and len(s) > max_len else s
+    _hist_pat = re.compile(r'<(history|key_info|earlier_context|global_memory)>([\s\S]*?)</\1>')
+    def _trunc_str(s):
+        marker = '\n...[Truncated]...\n'
+        if not isinstance(s, str) or len(s) <= max_len + len(marker) + 2: return s
+        head, tail = max_len // 2, max_len - max_len // 2
+        return (s[:head] if head else '') + marker + (s[-tail:] if tail else '')
     def _trunc(text):
-        text = _hist_pat.sub(lambda m: f'<{m.group(1)}>[...]</{m.group(1)}>', text)
+        text = _hist_pat.sub(lambda m: f'<{m.group(1)}>[...]</{m.group(1)}>' if len(m.group(2)) > 5 else m.group(0), text)
         for pat in _pats.values(): text = pat.sub(lambda m: m.group(1) + _trunc_str(m.group(2)) + m.group(3), text)
         return text
     for i, msg in enumerate(messages):
@@ -125,14 +130,14 @@ def compress_history_tags(messages, keep_recent=10, max_len=800, force=False, in
                 if not isinstance(b, dict): continue
                 t = b.get('type')
                 if t == 'text' and isinstance(b.get('text'), str): b['text'] = _trunc(b['text'])
-                elif t == 'thinking' and isinstance(b.get('thinking'), str): b['thinking'] = _trunc_str(b['thinking'])
+                elif t == 'thinking' and not b.get('signature') and isinstance(b.get('thinking'), str): b['thinking'] = _trunc_str(b['thinking'])
                 elif t == 'tool_result':
                     tc = b.get('content')
                     if isinstance(tc, str): b['content'] = _trunc_str(tc)
                     elif isinstance(tc, list):
                         for sub in tc:
                             if isinstance(sub, dict) and sub.get('type') == 'text': sub['text'] = _trunc_str(sub.get('text'))
-                elif t == 'tool_use' and isinstance(b.get('input'), dict):
+                elif t == 'tool_use' and not b.get('_gemini_signature') and isinstance(b.get('input'), dict):
                     for k, v in b['input'].items(): b['input'][k] = _trunc_str(v)
     print(f"[Cut] {_before} -> {sum(_message_cost(m) for m in messages)}")
     return messages
